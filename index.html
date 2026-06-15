@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="hu">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Roblox Stílusú 3D Játék</title>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: sans-serif; background-color: #87CEEB; }
+        #ui {
+            position: absolute; top: 10px; left: 10px; color: white;
+            background: rgba(0,0,0,0.6); padding: 15px; border-radius: 8px;
+            pointer-events: none; box-shadow: 0 4px 6px rgba(0,0,0,0.3);
+        }
+    </style>
+    <!-- Megbízható Three.js forrás -->
+    <script src="https://unpkg.com"></script>
+</head>
+<body>
+
+    <div id="ui">
+        <h3 style="margin-top:0;">Roblox Obby Klón</h3>
+        <p>Irányítás: <b>W, A, S, D</b></p>
+        <p>Ugrás: <b>Space</b></p>
+        <p>Cél: Ugorj fel a színes blokkokra!</p>
+    </div>
+
+    <script>
+        // 1. JELENET ÉS KAMERA BEÁLLÍTÁSA
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x87CEEB); // Roblox kék égbolt
+
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        // FÉNYEK
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.7);
+        scene.add(ambientLight);
+        const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+        dirLight.position.set(20, 40, 20);
+        scene.add(dirLight);
+
+        // 2. KÖRNYEZET (Sziget és Víz)
+        // Kezdő zöld föld (fű)
+        const floorGeo = new THREE.BoxGeometry(40, 2, 40);
+        const floorMat = new THREE.MeshStandardMaterial({ color: 0x4CAF50 });
+        const floor = new THREE.Mesh(floorGeo, floorMat);
+        floor.position.y = -1;
+        scene.add(floor);
+
+        // Kék víz a sziget körül
+        const waterGeo = new THREE.PlaneGeometry(500, 500);
+        const waterMat = new THREE.MeshStandardMaterial({ color: 0x00a2ff, transparent: true, opacity: 0.6 });
+        const water = new THREE.Mesh(waterGeo, waterMat);
+        water.rotation.x = -Math.PI / 2;
+        water.position.y = -1.5;
+        scene.add(water);
+
+        // AKADÁLYOK (OBBY BLOKKOK) - Színes dobozok amikre fel lehet ugrani
+        const obstacles = [];
+        
+        function createBlock(x, y, z, w, h, d, color) {
+            const geo = new THREE.BoxGeometry(w, h, d);
+            const mat = new THREE.MeshStandardMaterial({ color: color });
+            const mesh = new THREE.Mesh(geo, mat);
+            mesh.position.set(x, y + h/2, z);
+            scene.add(mesh);
+            // Eltároljuk az adatokat az ütközésvizsgálathoz
+            obstacles.push({
+                mesh: mesh,
+                minX: x - w/2, maxX: x + w/2,
+                minY: y, maxY: y + h,
+                minZ: z - d/2, maxZ: z + d/2
+            });
+        }
+
+        // Itt hozzuk létre a lépcsőket/akadályokat (X, Y, Z pozíció, Szélesség, Magasság, Mélység, Szín)
+        createBlock(0, 0, -15, 6, 1, 6, 0xFF5722);    // Narancssárga első lépcső
+        createBlock(0, 2, -25, 5, 1, 5, 0xFFEB3B);    // Sárga második lépcső
+        createBlock(8, 4, -32, 4, 1, 4, 0x00E676);    // Zöld harmadik lépcső
+        createBlock(-8, 6, -32, 4, 1, 4, 0x00B0FF);   // Kék negyedik lépcső
+        createBlock(0, 8, -45, 6, 1, 6, 0xD500F9);    // Lila végső nagy platform!
+
+        // 3. JÁTÉKOS (Roblox karakter)
+        const playerGeo = new THREE.BoxGeometry(1.5, 2, 1.5);
+        const playerMat = new THREE.MeshStandardMaterial({ color: 0xCCCCCC }); // Szürke karakter
+        const player = new THREE.Mesh(playerGeo, playerMat);
+        player.position.set(0, 1, 0); // Kezdőpozíció
+        scene.add(player);
+
+        // 4. MOZGÁS ÉS GRAVITÁCIÓ VÁLTOZÓK
+        const keys = { w: false, a: false, s: false, d: false, space: false };
+        const moveSpeed = 0.15;
+        
+        let velocityY = 0;
+        const gravity = -0.015; // Roblox-szerű gyors nehézkedés
+        const jumpForce = 0.38;
+        let isGrounded = true;
+
+        // Billentyűzet figyelése
+        window.addEventListener('keydown', (e) => {
+            if (e.code === 'KeyW') keys.w = true;
+            if (e.code === 'KeyA') keys.a = true;
+            if (e.code === 'KeyS') keys.s = true;
+            if (e.code === 'KeyD') keys.d = true;
+            if (e.code === 'Space') keys.space = true;
+        });
+
+        window.addEventListener('keyup', (e) => {
+            if (e.code === 'KeyW') keys.w = false;
+            if (e.code === 'KeyA') keys.a = false;
+            if (e.code === 'KeyS') keys.s = false;
+            if (e.code === 'KeyD') keys.d = false;
+            if (e.code === 'Space') keys.space = false;
+        });
+
+        // 5. JÁTÉK HUROK
+        function animate() {
+            requestAnimationFrame(animate);
+
+            // Új tervezett pozíció kiszámítása a mozgás alapján
+            let nextX = player.position.x;
+            let nextZ = player.position.z;
+
+            if (keys.w) nextZ -= moveSpeed;
+            if (keys.s) nextZ += moveSpeed;
+            if (keys.a) nextX -= moveSpeed;
+            if (keys.d) nextX += moveSpeed;
+
+            player.position.x = nextX;
+            player.position.z = nextZ;
+
+            // Gravitáció alkalmazása
+            velocityY += gravity;
+            player.position.y += velocityY;
+
+            // Alapértelmezetten nincs a földön, amíg be nem bizonyítjuk
+            isGrounded = false;
+
+            // 1. Ütközés a kezdő szigettel
+            const inIslandX = player.position.x > -20 && player.position.x < 20;
+            const inIslandZ = player.position.z > -20 && player.position.z < 20;
+            if (inIslandX && inIslandZ && player.position.y <= 1) {
+                player.position.y = 1;
+                velocityY = 0;
+                isGrounded = true;
+            }
+
+            // 2. Ütközés az Obby blokkokkal (Platform kezelés)
+            const pX = player.position.x;
+            const pZ = player.position.z;
+            const pY = player.position.y - 1; // A játékos lábának magassága
+
+            obstacles.forEach(block => {
+                // Megnézzük, hogy a játékos a blokk felett van-e vízszintesen
+                if (pX >= block.minX - 0.7 && pX <= block.maxX + 0.7 &&
+                    pZ >= block.minZ - 0.7 && pZ <= block.maxZ + 0.7) {
+                    
+                    // Ha ráesik a tetejére felülről
+                    if (player.position.y + velocityY <= block.maxY + 1 && player.position.y >= block.minY) {
+                        player.position.y = block.maxY + 1;
+                        velocityY = 0;
+                        isGrounded = true;
+                    }
+                }
+            });
+
+            // 3. Vízbe esés kezelése (Ha leesik a pályáról)
+            if (player.position.y <= -0.5) {
+                player.position.y = -0.5;
+                velocityY = 0;
+                // Opcionális: Újraéledés a kezdőponton, ha vízbe esik
+                setTimeout(() => {
+                    player.position.set(0, 5, 0);
+                }, 500);
+            }
+
+            // Ugrás indítása
+            if (keys.space && isGrounded) {
+                velocityY = jumpForce;
+                isGrounded = false;
+            }
+
+            // Kamera finom követés hátulról és fentről
+            camera.position.set(player.position.x, player.position.y + 7, player.position.z + 14);
+            camera.lookAt(player.position.x, player.position.y + 1, player.position.z);
+
+            renderer.render(scene, camera);
+        }
+
+        // Ablak átméretezés
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        // Start!
+        animate();
+    </script>
+</body>
+</html>
